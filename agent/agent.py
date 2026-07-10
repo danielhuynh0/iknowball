@@ -2,6 +2,8 @@
 """
 from __future__ import annotations
 
+import argparse
+import logging
 import os
 import sys
 from pathlib import Path
@@ -10,10 +12,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dotenv import load_dotenv
 from pydantic_ai import Agent
+from pydantic_ai.messages import ModelMessage
 
 from agent.tools.reddit_search import get_reddit_context
 
 load_dotenv()
+
+logger = logging.getLogger(__name__)
 
 MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
 
@@ -52,8 +57,10 @@ def search_reddit(query: str, num_threads: int = 5) -> str:
         query: Search terms, e.g. a player's name or topic.
         num_threads: How many Reddit threads to pull.
     """
-    print(f"[tool call] search_reddit(query={query!r}, num_threads={num_threads})", file=sys.stderr)
-    return get_reddit_context(query=query, num_threads=num_threads)
+    logger.info("search_reddit(query=%r, num_threads=%d)", query, num_threads)
+    result = get_reddit_context(query=query, num_threads=num_threads)
+    logger.debug("search_reddit result:\n%s", result)
+    return result
 
 
 def run_agent(user_message: str) -> str:
@@ -61,12 +68,56 @@ def run_agent(user_message: str) -> str:
     return result.output
 
 
+def _print_reasoning_trace(messages: list[ModelMessage]) -> None:
+    """Dump the full request/response history: system/user prompts, tool
+    calls with their arguments, tool return content, and model text."""
+    print("\n=== reasoning trace ===", file=sys.stderr)
+    for msg in messages:
+        for part in msg.parts:
+            kind = getattr(part, "part_kind", type(part).__name__)
+            if kind in ("system-prompt", "user-prompt"):
+                print(f"[{kind}] {part.content}", file=sys.stderr)
+            elif kind == "text":
+                print(f"[model text] {part.content}", file=sys.stderr)
+            elif kind == "tool-call":
+                print(f"[tool call] {part.tool_name}({part.args})", file=sys.stderr)
+            elif kind == "tool-return":
+                print(f"[tool return] {part.tool_name} ->\n{part.content}", file=sys.stderr)
+            else:
+                print(f"[{kind}] {part}", file=sys.stderr)
+    print("=== end trace ===\n", file=sys.stderr)
+
+
 DEFAULT_TEST_PROMPT = "Should I draft Jalen Hurts or Caleb Williams in a redraft league?"
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    query = " ".join(sys.argv[1:]) or DEFAULT_TEST_PROMPT
+
+    parser = argparse.ArgumentParser(description="Ask the iknowball fantasy football agent a question.")
+    parser.add_argument("query", nargs="*", help="Your question (defaults to a sample draft-comparison prompt)")
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Log tool calls/results (including raw Reddit tool output) and print the full reasoning trace",
+    )
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+
+    query = " ".join(args.query) or DEFAULT_TEST_PROMPT
     print(f"> {query}\n", file=sys.stderr)
-    print(run_agent(query))
+
+    result = fantasy_agent.run_sync(query)
+
+    if args.debug:
+        _print_reasoning_trace(result.all_messages())
+
+    print(result.output)
 
 
 if __name__ == "__main__":
